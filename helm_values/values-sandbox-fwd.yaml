@@ -1,0 +1,37 @@
+# The yarilo stand: srs-milter in forward mode on relay-fwd-out, first in its
+# milter list. Installed with helm upgrade as release srs-milter-fwd in
+# yarilo-relay. The stand runs what develop built last.
+image:
+  repository: ghcr.io/yarilomail/srs-milter
+  tag: "develop"
+  pullPolicy: Always
+
+mode: forward
+
+srs:
+  # arc-milter's sealDomain; its MX is relay-mx.
+  domain: fwd.d00001.test
+  # The secret the previous SRS daemon signed with: addresses it issued
+  # still turn back.
+  secret:
+    name: postsrsd-secret
+    key: SRS_SECRET
+  # 8 characters: 48 bits of hash in place of 24.
+  hashLength: 8
+  # Addresses the previous daemon issued carry 4; accepted for their 21 days.
+  hashMinLength: 4
+
+# A sender in an active domain of the relay's domain table keeps its address.
+localDomains:
+  db:
+    driver: mysql
+    dsnSecret:
+      name: dkim-milter-db
+      key: DB_DSN
+
+networkPolicy:
+  enabled: true
+  postfix:
+    podSelector:
+      matchLabels:
+        app: relay-fwd-out

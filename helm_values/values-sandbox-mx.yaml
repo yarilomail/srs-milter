@@ -1,0 +1,49 @@
+# The yarilo stand: srs-milter in reverse mode on relay-mx, which accepts
+# fwd.d00001.test and lets this milter decide each recipient in it.
+# Installed with helm upgrade as release srs-milter-mx in yarilo-relay.
+image:
+  repository: ghcr.io/yarilomail/srs-milter
+  tag: "develop"
+  pullPolicy: Always
+
+mode: reverse
+
+srs:
+  domain: fwd.d00001.test
+  # The same secret as srs-milter-fwd, which signs the addresses.
+  secret:
+    name: postsrsd-secret
+    key: SRS_SECRET
+  hashLength: 8
+  hashMinLength: 4
+
+# The stand measures the bounds: replies counted in Valkey through its
+# Sentinels, and a size limit that fits a delivery status notification.
+replies:
+  maxBytes: 262144
+  max: 10
+  store:
+    driver: redis
+    redis:
+      sentinel:
+        addrs: valkey-sentinel.redis.svc.cluster.local:26379
+        master: mymaster
+        username: sentinel
+        # Made outside git with the value of valkey-sentinel in the redis
+        # namespace, as yarilo's yarilo-redis-sentinel-password.
+        passwordSecret:
+          name: srs-milter-redis-sentinel-password
+          key: password
+      # Made outside git with the value of redis-password in the redis
+      # namespace, as yarilo's yarilo-redis-password.
+      passwordSecret:
+        name: srs-milter-redis-password
+        key: password
+      keyPrefix: "yarilo-relay:srs-milter:"
+
+networkPolicy:
+  enabled: true
+  postfix:
+    podSelector:
+      matchLabels:
+        app: relay-mx
