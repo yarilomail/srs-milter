@@ -8,6 +8,10 @@ image:
 
 mode: reverse
 
+# relay-mx tempfails all its inbound mail while no replica answers, so two;
+# they count replies together in Valkey.
+replicaCount: 2
+
 srs:
   domain: fwd.d00001.test
   # The same secret as srs-milter-fwd, which signs the addresses.
@@ -15,7 +19,6 @@ srs:
     name: postsrsd-secret
     key: SRS_SECRET
   hashLength: 8
-  hashMinLength: 4
 
 # The stand measures the bounds: replies counted in Valkey through its
 # Sentinels, and a size limit that fits a delivery status notification.

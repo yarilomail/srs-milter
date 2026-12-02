@@ -18,8 +18,6 @@ srs:
     key: SRS_SECRET
   # 8 characters: 48 bits of hash in place of 24.
   hashLength: 8
-  # Addresses the previous daemon issued carry 4; accepted for their 21 days.
-  hashMinLength: 4
 
 # A sender in an active domain of the relay's domain table keeps its address.
 localDomains:
