@@ -2,5 +2,5 @@ apiVersion: v2
 name: srs-milter
 description: Postfix milter for the Sender Rewriting Scheme with a bounded number of bounces per address
 type: application
-version: 0.1.0-dev.1
-appVersion: "0.1.0-dev.1"
+version: 0.1.0-dev.2
+appVersion: "0.1.0-dev.2"
