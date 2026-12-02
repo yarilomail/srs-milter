@@ -1,0 +1,201 @@
+{{- $store := .Values.replies.store }}
+{{- $reverse := ne .Values.mode "forward" }}
+{{- $forward := ne .Values.mode "reverse" }}
+{{- $sqlite := and $reverse (eq $store.driver "sqlite") }}
+{{- if and $sqlite (gt (int .Values.replicaCount) 1) }}
+{{- fail "replies.store.driver sqlite keeps its file in one pod: replicaCount must be 1" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  {{- if and $sqlite $store.sqlite.existingClaim }}
+  # The claim is one pod's: the old pod lets it go before the new one starts.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: srs-milter
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: milter
+              containerPort: {{ .Values.milterPort }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.metricsPort }}
+              protocol: TCP
+          env:
+            - name: LISTEN_ADDR
+              value: "0.0.0.0:{{ .Values.milterPort }}"
+            - name: METRICS_ADDR
+              value: "0.0.0.0:{{ .Values.metricsPort }}"
+            - name: MILTER_READ_TIMEOUT_SECONDS
+              value: {{ .Values.milterReadTimeoutSeconds | quote }}
+            - name: MILTER_WRITE_TIMEOUT_SECONDS
+              value: {{ .Values.milterWriteTimeoutSeconds | quote }}
+            - name: MODE
+              value: {{ .Values.mode | quote }}
+            - name: SRS_DOMAIN
+              value: {{ required "srs.domain is required" .Values.srs.domain | quote }}
+            - name: SRS_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "srs.secret.name is required" .Values.srs.secret.name }}
+                  key: {{ .Values.srs.secret.key }}
+            {{- with .Values.srs.secret.previousKey }}
+            - name: SRS_SECRET_PREVIOUS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.srs.secret.name }}
+                  key: {{ . }}
+            {{- end }}
+            - name: SRS_HASH_ALGORITHM
+              value: {{ .Values.srs.hashAlgorithm | quote }}
+            - name: SRS_HASH_LENGTH
+              value: {{ .Values.srs.hashLength | quote }}
+            {{- with .Values.srs.hashMinLength }}
+            - name: SRS_HASH_MIN_LENGTH
+              value: {{ . | quote }}
+            {{- end }}
+            - name: SRS_SEPARATOR
+              value: {{ .Values.srs.separator | quote }}
+            - name: SRS_VALIDITY_DAYS
+              value: {{ .Values.srs.validityDays | quote }}
+            {{- if $reverse }}
+            - name: MAX_REPLY_BYTES
+              value: {{ .Values.replies.maxBytes | int64 | quote }}
+            - name: MAX_REPLIES
+              value: {{ .Values.replies.max | int64 | quote }}
+            - name: REPLY_STORE
+              value: {{ $store.driver | quote }}
+            {{- if eq $store.driver "sqlite" }}
+            - name: SQLITE_PATH
+              value: {{ $store.sqlite.path | quote }}
+            {{- end }}
+            {{- if eq $store.driver "redis" }}
+            {{- $redis := $store.redis }}
+            {{- if $redis.sentinel.addrs }}
+            - name: REDIS_SENTINEL_ADDRS
+              value: {{ $redis.sentinel.addrs | quote }}
+            - name: REDIS_SENTINEL_MASTER
+              value: {{ required "replies.store.redis.sentinel.master is required with sentinel addrs" $redis.sentinel.master | quote }}
+            - name: REDIS_SENTINEL_USERNAME
+              value: {{ $redis.sentinel.username | quote }}
+            {{- with $redis.sentinel.passwordSecret.name }}
+            - name: REDIS_SENTINEL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $redis.sentinel.passwordSecret.key }}
+            {{- end }}
+            {{- else }}
+            - name: REDIS_ADDR
+              value: {{ required "replies.store.redis.addr or sentinel.addrs is required" $redis.addr | quote }}
+            {{- end }}
+            - name: REDIS_USERNAME
+              value: {{ $redis.username | quote }}
+            {{- with $redis.passwordSecret.name }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $redis.passwordSecret.key }}
+            {{- end }}
+            - name: REDIS_DB
+              value: {{ $redis.db | quote }}
+            - name: REDIS_KEY_PREFIX
+              value: {{ required "replies.store.redis.keyPrefix is required" $redis.keyPrefix | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $forward }}
+            - name: LOCAL_DOMAINS
+              value: {{ .Values.localDomains.static | quote }}
+            {{- with .Values.localDomains.db }}
+            {{- if .dsnSecret.name }}
+            - name: DB_DRIVER
+              value: {{ .driver | quote }}
+            - name: DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .dsnSecret.name }}
+                  key: {{ .dsnSecret.key }}
+            - name: DB_MAX_OPEN_CONNS
+              value: {{ .maxOpenConns | quote }}
+            {{- with .query }}
+            - name: LOCAL_DOMAIN_SQL_QUERY
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            - name: DOMAIN_CACHE_SIZE
+              value: {{ .Values.localDomains.cache.size | quote }}
+            - name: DOMAIN_CACHE_TTL_SECONDS
+              value: {{ .Values.localDomains.cache.ttlSeconds | quote }}
+            - name: DOMAIN_CACHE_MISS_TTL_SECONDS
+              value: {{ .Values.localDomains.cache.missTtlSeconds | quote }}
+            {{- end }}
+            {{- if .Values.logLevel }}
+            - name: LOG_LEVEL
+              value: {{ .Values.logLevel | quote }}
+            {{- end }}
+          {{- if $sqlite }}
+          volumeMounts:
+            - name: replies
+              mountPath: {{ dir $store.sqlite.path }}
+          {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- if $sqlite }}
+      volumes:
+        - name: replies
+          {{- if $store.sqlite.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $store.sqlite.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
