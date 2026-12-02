@@ -26,7 +26,9 @@ relay_domains = fwd.example.org
 smtpd_milters = { inet:srs-milter:8894, default_action=tempfail }
 ```
 
-A message whose recipients are both SRS addresses and others gets `452` for the later kind, so the sender delivers them apart: the size limit is the whole message's.
+With `MAX_REPLY_BYTES` set, a message whose recipients are both SRS addresses and others gets `452` for the later kind, so the sender delivers them apart: the size limit is the whole message's. Without it they share a message.
+
+A message refused at its end, over the limit or with the store not answering, takes no reply from any of its addresses.
 
 ## Environment
 

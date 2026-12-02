@@ -209,7 +209,9 @@ func TestReverseRefusesAtRcpt(t *testing.T) {
 }
 
 func TestReverseKeepsBounceAddressesApart(t *testing.T) {
-	cl := startMilter(t, testConfig(), nil, nil)
+	cfg := testConfig()
+	cfg.maxReplyBytes = 100000
+	cl := startMilter(t, cfg, nil, nil)
 	o := deliver(t, cl, "", []string{srsRcpt, "user@hosted.example"}, "x")
 	wantReply(t, "another recipient after a bounce address", o.rcpt[1], 452)
 	if want := "del <" + srsRcpt + ">; add <test@otherdomain.com>"; o.changes() != want {
@@ -313,6 +315,80 @@ func TestReplyCountAtEndOfMessage(t *testing.T) {
 			t.Fatalf("%s: first: %+v", name, first)
 		}
 		wantReply(t, name+": second", second, 550)
+	}
+}
+
+// Without a size limit a bounce address shares a message with anyone.
+func TestReverseMixedWithoutSizeLimit(t *testing.T) {
+	cl := startMilter(t, testConfig(), nil, nil)
+	for _, rcpts := range [][]string{{srsRcpt, "user@hosted.example"}, {"user@hosted.example", srsRcpt}} {
+		o := deliver(t, cl, "", rcpts, "x")
+		for i, a := range o.rcpt {
+			if a.Code != milter.ActContinue {
+				t.Fatalf("%v, recipient %d: %+v", rcpts, i, a)
+			}
+		}
+		if want := "del <" + srsRcpt + ">; add <test@otherdomain.com>"; o.end.Code != milter.ActAccept || o.changes() != want {
+			t.Fatalf("%v: %+v, changes %q, want %q", rcpts, o.end, o.changes(), want)
+		}
+	}
+}
+
+// A message refused at its end takes no reply from any of its addresses.
+func TestRefusedMessageGivesRepliesBack(t *testing.T) {
+	for name, store := range stores(t) {
+		cfg := testConfig()
+		cfg.maxReplies = 1
+		cl := startMilter(t, cfg, nil, store)
+		// srsRcpt2 takes its one reply on another path, after the RCPT check
+		// of the message below has passed.
+		sess, err := cl.Session()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = sess.Mail("<>", nil)
+		for _, r := range []string{srsRcpt, srsRcpt2} {
+			if act, _ := sess.Rcpt("<"+r+">", nil); act.Code != milter.ActContinue {
+				t.Fatalf("%s: rcpt %s: %+v", name, r, act)
+			}
+		}
+		_, _ = sess.HeaderEnd()
+		if o := deliver(t, cl, "", []string{srsRcpt2}, "x"); o.end.Code != milter.ActAccept {
+			t.Fatalf("%s: the other message: %+v", name, o.end)
+		}
+		_, end, _ := sess.BodyReadFrom(strings.NewReader("x"))
+		_ = sess.Close()
+		wantReply(t, name+": the message over the limit", end, 550)
+		if n, _ := store.Count(t.Context(), strings.ToLower(srsRcpt[:strings.IndexByte(srsRcpt, '@')])); n != 0 {
+			t.Fatalf("%s: the first address kept %d replies of a refused message", name, n)
+		}
+		if o := deliver(t, cl, "", []string{srsRcpt}, "x"); o.end.Code != milter.ActAccept {
+			t.Fatalf("%s: the first address after the refusal: %+v", name, o.end)
+		}
+	}
+}
+
+// The store failing on the second address gives the first one back.
+type failSecond struct {
+	replyStore
+	adds int
+}
+
+func (f *failSecond) Add(ctx context.Context, key string, ttl time.Duration) (int64, error) {
+	if f.adds++; f.adds == 2 {
+		return 0, errors.New("down")
+	}
+	return f.replyStore.Add(ctx, key, ttl)
+}
+
+func TestStoreFailureGivesRepliesBack(t *testing.T) {
+	for name, store := range stores(t) {
+		cl := startMilter(t, testConfig(), nil, &failSecond{replyStore: store})
+		o := deliver(t, cl, "", []string{srsRcpt, srsRcpt2}, "x")
+		wantReply(t, name+": store down on the second", o.end, 451)
+		if n, _ := store.Count(t.Context(), strings.ToLower(srsRcpt[:strings.IndexByte(srsRcpt, '@')])); n != 0 {
+			t.Fatalf("%s: the first address kept %d replies of a refused message", name, n)
+		}
 	}
 }
 

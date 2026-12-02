@@ -19,6 +19,8 @@ type replyStore interface {
 	// Add counts one more and returns the new total; the count is dropped
 	// ttl after its first reply.
 	Add(ctx context.Context, key string, ttl time.Duration) (int64, error)
+	// Undo gives back one reply Add counted for a message then refused.
+	Undo(ctx context.Context, key string) error
 	Ping(ctx context.Context) error
 	Close() error
 }
@@ -67,6 +69,17 @@ func (r *redisReplies) Add(ctx context.Context, key string, ttl time.Duration) (
 		return 0, fmt.Errorf("store: redis incr: %w", err)
 	}
 	return n.Val(), nil
+}
+
+// undoScript decrements a count that still exists, so a count already
+// dropped is not brought back without its expiry.
+var undoScript = redis.NewScript(`if redis.call("EXISTS", KEYS[1]) == 1 then return redis.call("DECR", KEYS[1]) end return 0`)
+
+func (r *redisReplies) Undo(ctx context.Context, key string) error {
+	if err := undoScript.Run(ctx, r.rdb, []string{r.key(key)}).Err(); err != nil && !errors.Is(err, redis.Nil) {
+		return fmt.Errorf("store: redis decr: %w", err)
+	}
+	return nil
 }
 
 func (r *redisReplies) Ping(ctx context.Context) error { return r.rdb.Ping(ctx).Err() }
@@ -119,6 +132,13 @@ func (s *sqliteReplies) Add(ctx context.Context, key string, ttl time.Duration) 
 		return 0, fmt.Errorf("store: sqlite upsert: %w", err)
 	}
 	return n, nil
+}
+
+func (s *sqliteReplies) Undo(ctx context.Context, key string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE replies SET n = n - 1 WHERE addr = ? AND n > 0`, key); err != nil {
+		return fmt.Errorf("store: sqlite undo: %w", err)
+	}
+	return nil
 }
 
 // sweep deletes the rows past their time.

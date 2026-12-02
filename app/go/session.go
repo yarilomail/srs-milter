@@ -104,17 +104,18 @@ func (s *session) RcptTo(rcpt string, m *milter.Modifier) (milter.Response, erro
 	}
 	log := slog.With("queue_id", s.queueID, "rcpt", rcpt)
 	_, domain, ok := splitAddr(rcpt)
+	// Only a size limit keeps bounce addresses apart: it is the whole
+	// message's, and must not fall on a recipient it is not meant for.
+	split := s.cfg.maxReplyBytes > 0
 	if !ok || !s.srs.own(domain) {
-		if len(s.turned) > 0 {
+		if split && len(s.turned) > 0 {
 			reverseResults.WithLabelValues("mixed").Inc()
 			return reply(replySplit), nil
 		}
 		s.others = true
 		return milter.RespContinue, nil
 	}
-	// The size limit is the whole message's, so a bounce address never
-	// shares a message with a recipient the limit is not meant for.
-	if s.others {
+	if split && s.others {
 		reverseResults.WithLabelValues("mixed").Inc()
 		return reply(replySplit), nil
 	}
@@ -201,20 +202,8 @@ func (s *session) Body(m *milter.Modifier) (milter.Response, error) {
 	}
 	log := slog.With("queue_id", s.queueID)
 	if s.store != nil {
-		ttl := time.Duration(s.cfg.validityDays+2) * 24 * time.Hour
-		for _, t := range s.turned {
-			ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
-			n, err := s.store.Add(ctx, t.key, ttl)
-			cancel()
-			if err != nil {
-				return s.storeDown(log.With("rcpt", t.rcpt), err), nil
-			}
-			// Two messages may have passed RCPT on the last reply together.
-			if n > s.cfg.maxReplies {
-				reverseResults.WithLabelValues("over_limit").Inc()
-				log.Info("srs: message refused, the address has taken all its replies", "rcpt", t.rcpt, "replies", n, "max", s.cfg.maxReplies)
-				return reply(replyOverLimit), nil
-			}
+		if resp := s.count(log); resp != nil {
+			return resp, nil
 		}
 	}
 	for _, t := range s.turned {
@@ -234,6 +223,42 @@ func (s *session) Body(m *milter.Modifier) (milter.Response, error) {
 		log.Info("srs: sender rewritten", "to", s.newFrom)
 	}
 	return milter.RespAccept, nil
+}
+
+// count takes one reply from each address of the message. A message refused
+// here takes none: the replies already counted for it are given back.
+func (s *session) count(log *slog.Logger) milter.Response {
+	ttl := time.Duration(s.cfg.validityDays+2) * 24 * time.Hour
+	var taken []string
+	giveBack := func() {
+		for _, k := range taken {
+			ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+			err := s.store.Undo(ctx, k)
+			cancel()
+			if err != nil {
+				storeErrors.Inc()
+				log.Warn("srs: a reply of a refused message stays counted", "err", err)
+			}
+		}
+	}
+	for _, t := range s.turned {
+		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+		n, err := s.store.Add(ctx, t.key, ttl)
+		cancel()
+		if err != nil {
+			giveBack()
+			return s.storeDown(log.With("rcpt", t.rcpt), err)
+		}
+		taken = append(taken, t.key)
+		// Two messages may have passed RCPT on the last reply together.
+		if n > s.cfg.maxReplies {
+			giveBack()
+			reverseResults.WithLabelValues("over_limit").Inc()
+			log.Info("srs: message refused, the address has taken all its replies", "rcpt", t.rcpt, "replies", n-1, "max", s.cfg.maxReplies)
+			return reply(replyOverLimit)
+		}
+	}
+	return nil
 }
 
 func (s *session) Abort(*milter.Modifier) error {
