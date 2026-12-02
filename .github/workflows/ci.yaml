@@ -23,8 +23,43 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # A push whose tree passed Lint and Test on its pull request is not checked
+  # again; any other push, and a manual run, is.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.check.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Was this tree checked on its pull request
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TREE=$(git rev-parse "${GITHUB_SHA}^{tree}")
+            HIT=$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=gated-tree-${TREE}&per_page=20" |
+              jq -r '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty') || HIT=""
+            if [ -n "${HIT}" ]; then
+              echo "code=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::tree ${TREE} passed in ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${HIT}; lint and test are skipped"
+              exit 0
+            fi
+            echo "tree ${TREE} has no gated-tree artifact; lint and test run"
+          fi
+          echo "code=true" >> "$GITHUB_OUTPUT"
+
   lint:
     name: Lint
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -52,6 +87,8 @@ jobs:
 
   test:
     name: Test
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     permissions:
       checks: write
@@ -83,10 +120,40 @@ jobs:
           path: /tmp/test-results.xml
           reporter: java-junit
 
+  record:
+    name: Record the checked tree
+    needs: [lint, test]
+    if: github.event_name == 'pull_request' && needs.lint.result == 'success' && needs.test.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Name the tree
+        id: tree
+        run: |
+          echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+          : > "${RUNNER_TEMP}/gated"
+
+      - name: Upload the marker
+        uses: actions/upload-artifact@v7
+        with:
+          name: gated-tree-${{ steps.tree.outputs.tree }}
+          path: ${{ runner.temp }}/gated
+          retention-days: 7
+          if-no-files-found: error
+
   build:
     name: Build & Push
-    if: github.event_name == 'push'
-    needs: [lint, test]
+    # Lint and Test skipped by Changes count as passed.
+    if: >-
+      github.event_name == 'push' && !cancelled() &&
+      contains(fromJSON('["success","skipped"]'), needs.lint.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.test.result) &&
+      needs.changes.result == 'success'
+    needs: [changes, lint, test]
     runs-on: ubuntu-24.04
     concurrency:
       group: build-main-${{ github.ref }}
