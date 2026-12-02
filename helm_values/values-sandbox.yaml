@@ -1,23 +1,26 @@
-# The yarilo stand: srs-milter in reverse mode on relay-mx, which accepts
-# fwd.d00001.test and lets this milter decide each recipient in it.
-# Installed with helm upgrade as release srs-milter-mx in yarilo-relay.
+# The yarilo stand: srs-milter on relay-fwd-out, in both directions. On 587 it
+# rewrites the sender of forwards; on 25 relay-fwd-out is fwd.d00001.test's MX
+# and it turns bounces back. Installed with helm upgrade as release
+# srs-milter-fwd in yarilo-relay. The stand runs what develop built last.
 image:
   repository: ghcr.io/yarilomail/srs-milter
   tag: "develop"
   pullPolicy: Always
 
-mode: reverse
+mode: both
 
-# relay-mx tempfails all its inbound mail while no replica answers, so two;
-# they count replies together in Valkey.
+# While no replica answers, forwards and mail to the SRS domain wait: two,
+# counting replies together in Valkey.
 replicaCount: 2
 
 srs:
+  # arc-milter's sealDomain; its MX is relay-fwd-out's own address.
   domain: fwd.d00001.test
-  # The same secret as srs-milter-fwd, which signs the addresses.
+  # The secret the previous SRS daemon signed with.
   secret:
     name: postsrsd-secret
     key: SRS_SECRET
+  # 8 characters: 48 bits of hash in place of 24.
   hashLength: 8
 
 # The stand measures the bounds: replies counted in Valkey through its
@@ -44,9 +47,17 @@ replies:
         key: password
       keyPrefix: "yarilo-relay:srs-milter:"
 
+# A sender in an active domain of the relay's domain table keeps its address.
+localDomains:
+  db:
+    driver: mysql
+    dsnSecret:
+      name: dkim-milter-db
+      key: DB_DSN
+
 networkPolicy:
   enabled: true
   postfix:
     podSelector:
       matchLabels:
-        app: relay-mx
+        app: relay-fwd-out
