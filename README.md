@@ -74,6 +74,7 @@ A forward from a domain the database never answered for, with the database down,
 |:---|:---|
 | `app/go` | the milter, Go 1.27, `go test ./...` |
 | `helm` | the chart; every variable above is a value |
+| `helm_values` | values for the yarilo stand: one release on relay-fwd-out, both directions |
 
 ## Development and release
 
