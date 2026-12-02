@@ -75,7 +75,9 @@ A forward from a domain the database never answered for, with the database down,
 | `app/go` | the milter, Go 1.27, `go test ./...` |
 | `helm` | the chart; every variable above is a value |
 | `helm_values` | values for the yarilo stand: one release on relay-fwd-out, both directions |
+| `hack/release` | `sign-chart.sh`: the keyless cosign signature of a released chart |
+| `artifacthub-repo.yml` | Artifact Hub repository metadata, pushed by `artifacthub.yaml` |
 
 ## Development and release
 
-Work lands on `develop` through pull requests, with Lint and Test green; `main` takes releases only. `develop` carries `-dev.N` in `helm/Chart.yaml`, bumped in the PR that changes the image, and each merge builds the image in GHCR. A merge into `main` with a release version publishes `<version>` and `latest` to GHCR and Docker Hub and creates the release `v<version>`.
+Work lands on `develop` through pull requests, with Lint and Test green; `main` takes releases only. `develop` carries `-dev.N` in `helm/Chart.yaml`, bumped in the PR that changes the image, and each merge builds the image in GHCR. A merge into `main` with a release version publishes `<version>` and `latest` to GHCR and Docker Hub, creates the release `v<version>`, and pushes the chart to `oci://ghcr.io/yarilomail/charts/srs-milter`, signed with cosign (see [`helm/README.md`](helm/README.md)); Artifact Hub indexes it from there.
